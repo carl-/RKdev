@@ -47,14 +47,69 @@ func (u *setupUI) showExit() {
 		u.showSave()
 		return
 	}
-	var save func()
-	if len(u.changes()) > 0 {
-		save = func() { u.savePrompt(false) }
+	changes := u.changes()
+	if len(changes) == 0 {
+		u.define("当前没有待保存的更改，可直接重启设备或返回概览页。",
+			setupRow{
+				label:  "重新启动设备",
+				detail: "按系统引导顺序重启",
+				help:   "当前没有未保存的配置草稿，确认后立即重启设备。",
+				kind:   rowAction,
+				run:    func() { u.savePrompt(true) },
+			},
+			setupRow{
+				label:  "保存更改",
+				detail: "当前无待保存项",
+				help:   "修改引导、网络、防火墙或管理项后，可在此仅保存而不重启。",
+				kind:   rowInfo,
+			},
+			setupRow{
+				label:  "放弃更改",
+				detail: "当前无待撤销项",
+				help:   "目前所有设置均与当前运行配置一致。",
+				kind:   rowInfo,
+			},
+			setupRow{
+				label:  "返回概览",
+				detail: "继续查看设备状态",
+				help:   "切换回「概览」页面查看设备信息与网络地址。",
+				kind:   rowSubmenu,
+				run:    func() { u.enter(setupPageMain) },
+			},
+		)
+		return
 	}
-	u.define("", setupRow{"保存并退出", "重新启动设备", func() { u.savePrompt(true) }},
-		setupRow{"保存更改", "留在设置界面", save},
-		setupRow{"放弃更改并退出", "重新启动设备", func() { u.discardPrompt(true) }},
-		setupRow{"放弃更改", "留在设置界面", func() { u.discardPrompt(false) }})
+	summary := fmt.Sprintf("保存 %d 项（%s）", len(changes), strings.Join(changes, " · "))
+	u.define("有未保存的更改，建议先确认保存或直接保存并重启。",
+		setupRow{
+			label:  "保存并退出",
+			detail: summary + "并重启",
+			help:   "依次应用并确认所有待保存的设置（网络/防火墙进入试用确认），全部完成后自动重启设备。",
+			kind:   rowAction,
+			run:    func() { u.savePrompt(true) },
+		},
+		setupRow{
+			label:  "保存更改",
+			detail: summary + "，留在设置界面",
+			help:   "依次应用并确认所有待保存的设置，完成后继续留在当前设置界面。",
+			kind:   rowAction,
+			run:    func() { u.savePrompt(false) },
+		},
+		setupRow{
+			label:  "放弃更改并退出",
+			detail: "撤销全部草稿并重启",
+			help:   "丢弃所有尚未保存的草稿修改并立即重启设备。",
+			kind:   rowDanger,
+			run:    func() { u.discardPrompt(true) },
+		},
+		setupRow{
+			label:  "放弃更改",
+			detail: "撤销全部草稿，留在设置界面",
+			help:   "丢弃所有尚未保存的草稿修改，恢复为当前生效配置。",
+			kind:   rowDanger,
+			run:    func() { u.discardPrompt(false) },
+		},
+	)
 }
 
 func (u *setupUI) exitPage() {
@@ -64,7 +119,11 @@ func (u *setupUI) exitPage() {
 }
 
 func (u *setupUI) discardPrompt(reboot bool) {
-	u.confirm("放弃更改", "撤销尚未保存的设置。", func() {
+	title, body := "放弃更改", "撤销所有尚未保存的设置草稿。"
+	if reboot {
+		title, body = "放弃更改并重启", "撤销所有尚未保存的草稿并立即重启设备。"
+	}
+	u.confirm(title, body, func() {
 		u.boot.reset()
 		u.resetNetworkDraft()
 		u.firewall.draft = cloneSetupFirewall(u.firewall.base)
@@ -80,13 +139,13 @@ func (u *setupUI) discardPrompt(reboot bool) {
 
 func (u *setupUI) savePrompt(reboot bool) {
 	changes := u.changes()
-	title, body := "保存更改", strings.Join(changes, " · ")
+	title, body := "保存更改", "即将应用以下设置："+strings.Join(changes, " · ")
 	if reboot {
 		title = "保存并退出"
 	}
 	if len(changes) == 0 {
 		if reboot {
-			u.confirm("重新启动设备", "没有待保存的更改。", u.rebootSetup)
+			u.confirm("重新启动设备", "没有待保存的更改，确认立即重启设备？", u.rebootSetup)
 		}
 		return
 	}
@@ -308,7 +367,7 @@ func (u *setupUI) showSave() {
 		case "reverting":
 			hint = "正在恢复先前" + s.step + "配置…"
 		case "ready":
-			hint = s.step + "配置正在试用"
+			hint = s.step + "配置正在试用，请核实连通性后选择确认或回退。"
 		}
 		left := trialSeconds(s.trial.Deadline)
 		if s.step == setupSaveNetwork && s.trial.Status == "ready" {
@@ -321,21 +380,33 @@ func (u *setupUI) showSave() {
 				addr = setupAddress(n.LANActual)
 			}
 			if addr != "" {
-				rows = append(rows, setupRow{"试用管理地址", "https://" + addr + "/", nil})
+				rows = append(rows, setupRow{label: "试用管理地址", detail: "https://" + addr + "/", help: "新网络配置下的网页端访问地址。", kind: rowInfo})
 			} else if n.Config.WAN.Mode == "dhcp" {
-				rows = append(rows, setupRow{"WAN", "等待 DHCP 地址", nil})
+				rows = append(rows, setupRow{label: "WAN 状态", detail: "等待 DHCP 分配地址…", kind: rowInfo})
 			}
 		}
-		rows = append(rows, setupRow{"自动回退", fmt.Sprintf("%d 秒", left), nil})
+		rows = append(rows, setupRow{label: "自动回退倒计时", detail: fmt.Sprintf("%d 秒", left), help: "超时未确认将自动回退至原配置，防止网络失联。", kind: rowInfo})
 		if !s.busy && s.trial.Status == "ready" && left > 0 {
 			if s.step != setupSaveNetwork || u.trial.Warning == "" {
-				rows = append(rows, setupRow{"确认试用配置", "", func() { u.finishSetupTrial(true) }})
+				rows = append(rows, setupRow{
+					label:  "确认试用配置",
+					detail: "正式保存并继续",
+					help:   "按 Enter 正式保存当前试用中的配置。",
+					kind:   rowAction,
+					run:    func() { u.finishSetupTrial(true) },
+				})
 			}
-			rows = append(rows, setupRow{"回退试用配置", "", func() { u.finishSetupTrial(false) }})
+			rows = append(rows, setupRow{
+				label:  "回退试用配置",
+				detail: "恢复原先配置 (Esc)",
+				help:   "按 Enter 或 Esc 立即放弃本次试用并恢复原配置。",
+				kind:   rowDanger,
+				run:    func() { u.finishSetupTrial(false) },
+			})
 		}
 	}
 	if len(s.saved) > 0 {
-		rows = append(rows, setupRow{"本次已确认", strings.Join(s.saved, "、"), nil})
+		rows = append(rows, setupRow{label: "本次已确认", detail: strings.Join(s.saved, "、"), kind: rowInfo})
 	}
 	u.message = s.problem
 	if u.message == "" && s.step == setupSaveNetwork && s.trial.Status == "ready" {

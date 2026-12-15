@@ -331,9 +331,176 @@ func TestSetupConsoleKeys(t *testing.T) {
 	for sequence, want := range map[string]string{
 		"\x1b[1~": "Home", "\x1b[4~": "End", "\x1b[21~": "F10",
 		"\x1bOk": "+", "\x1bOm": "-", "\x1bOM": "Enter",
+		"\x1b[Z": "ShiftTab",
 	} {
 		if got, size := setupKey([]byte(sequence), false); got != want || size != len(sequence) {
 			t.Fatalf("setupKey(%q) = %q, %d", sequence, got, size)
 		}
+	}
+}
+
+func TestSetupSubpageLeftReturnsInsteadOfSwitchingTab(t *testing.T) {
+	u := setupTestUI(t)
+	u.trial = setupNetState{
+		Supported: true,
+		Ready:     true,
+		Config: networkConfig{
+			WAN: wanConfig{Mode: "dhcp", Port: "eth0"},
+			LAN: lanConfig{Address: "192.168.88.1/24"},
+		},
+	}
+	u.network.base = u.trial.Config
+	u.network.draft = u.trial.Config
+	u.network.loaded = true
+	u.page = setupPageNetwork
+	u.showNetwork()
+
+	// Enter WAN subpage with Enter
+	u.key("Enter")
+	if u.page != setupPageNetwork || u.group != "WAN" {
+		t.Fatalf("Enter on WAN row did not enter WAN subpage: page=%d group=%q", u.page, u.group)
+	}
+	// Left inside subpage returns to top-level Network, NOT Boot tab
+	u.key("Left")
+	if u.page != setupPageNetwork || u.group != "" {
+		t.Fatalf("Left inside subpage did not return to top-level Network: page=%d group=%q", u.page, u.group)
+	}
+	// ShiftTab switches to previous top-level tab
+	u.key("ShiftTab")
+	if u.page != setupPageBoot {
+		t.Fatalf("ShiftTab did not switch to Boot tab: page=%d", u.page)
+	}
+}
+
+func TestSetupBootSpaceTogglesItem(t *testing.T) {
+	u := setupTestUI(t)
+	u.boot.base = setupBootSnapshot{Order: []string{"emmc", "usb"}, Available: []string{"emmc", "usb"}}
+	u.boot.edit = setupBootEdit{Order: []string{"emmc", "usb"}}
+	u.page = setupPageBoot
+	u.showBoot()
+
+	u.key(" ")
+	if !slices.Equal(u.boot.edit.Order, []string{"usb"}) {
+		t.Fatalf("Space did not disable selected boot item: %v", u.boot.edit.Order)
+	}
+	// Select the now-disabled item (second row) and press Space to re-enable
+	u.selected = 1
+	u.key(" ")
+	if !slices.Equal(u.boot.edit.Order, []string{"usb", "emmc"}) {
+		t.Fatalf("Space did not re-enable boot item: %v", u.boot.edit.Order)
+	}
+}
+
+func TestSetupManagementPortValidation(t *testing.T) {
+	u := setupTestUI(t)
+	u.management.reset(managementState{
+		Persistent: true,
+		Username:   "root",
+		SSH:        &sshConfig{Port: 22, Enabled: true, Password: true},
+	})
+	u.management.loaded = true
+	u.page = setupPageManagement
+	u.showManagement()
+
+	// Find SSH port row
+	portIdx := -1
+	for i, row := range u.rows {
+		if row.label == "SSH 监听端口" {
+			portIdx = i
+			break
+		}
+	}
+	if portIdx < 0 {
+		t.Fatal("SSH 监听端口 row not found")
+	}
+	u.selected = portIdx
+	u.key("Enter")
+	if u.dialog == nil {
+		t.Fatal("Enter on SSH port did not open input dialog")
+	}
+	u.dialog.value = "70000"
+	u.key("Enter")
+	if u.management.ssh.Port != 22 || u.message == "" {
+		t.Fatalf("invalid port was accepted: port=%d msg=%q", u.management.ssh.Port, u.message)
+	}
+	u.key("Enter")
+	u.dialog.value = "2222"
+	u.key("Enter")
+	if u.management.ssh.Port != 2222 {
+		t.Fatalf("valid port was not applied: port=%d", u.management.ssh.Port)
+	}
+}
+
+func TestSetupLogoAreaScale(t *testing.T) {
+	p, err := newSetupPainter()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if p.logo == nil {
+		t.Fatal("newSetupPainter did not load res/boot-mark.png")
+	}
+	scaled := scaleImageArea(p.logo, 72, 72)
+	if scaled == nil || scaled.Bounds().Dx() != 72 || scaled.Bounds().Dy() != 72 {
+		t.Fatalf("unexpected scaled logo bounds: %v", scaled)
+	}
+	nonZero := 0
+	for i := 3; i < len(scaled.Pix); i += 4 {
+		if scaled.Pix[i] > 128 {
+			nonZero++
+		}
+	}
+	if nonZero < 500 {
+		t.Fatalf("scaled logo has too few opaque pixels: %d", nonZero)
+	}
+}
+
+func TestFramebufferOffscreenCompositeAndDim(t *testing.T) {
+	p, err := newSetupPainter()
+	if err != nil {
+		t.Fatal(err)
+	}
+	u := setupTestUI(t)
+	u.showOverview(setupOverview{profile: setupProfile{Board: "CTF3588", Profile: "emmc"}})
+	u.paint(p)
+
+	const w, h = 1920, 1080
+	fb := &framebuffer{
+		mem: make([]byte, w*h*4),
+		v: fbVar{
+			w: w, h: h, bpp: 32,
+			red: fbField{16, 8, 0}, green: fbField{8, 8, 0}, blue: fbField{0, 8, 0}, alpha: fbField{24, 8, 0},
+		},
+		f: fbFix{line: w * 4, len: w * h * 4},
+	}
+	if err := fb.paint(p.image, p.logo, p.logoRect, false); err != nil {
+		t.Fatal(err)
+	}
+	roiMean := func() float64 {
+		var sum int
+		const x0, y0, x1, y1 = 36, 18, 108, 90
+		for y := y0; y < y1; y++ {
+			for x := x0; x < x1; x++ {
+				o := (y*w + x) * 4
+				sum += int(fb.mem[o]) + int(fb.mem[o+1]) + int(fb.mem[o+2])
+			}
+		}
+		return float64(sum) / float64((x1-x0)*(y1-y0)*3)
+	}
+	brightMean := roiMean()
+	if brightMean < 60 {
+		t.Fatalf("expected bright logo ROI mean, got %.2f", brightMean)
+	}
+	// Paint again with modal open -> logo must dim uniformly with backdrop
+	u.confirm("Test", "Body", func() {})
+	u.paint(p)
+	if !p.logoDimmed {
+		t.Fatal("expected p.logoDimmed=true when dialog is open")
+	}
+	if err := fb.paint(p.image, p.logo, p.logoRect, p.logoDimmed); err != nil {
+		t.Fatal(err)
+	}
+	dimMean := roiMean()
+	if dimMean >= brightMean*0.55 {
+		t.Fatalf("expected dimmed logo ROI when modal open: bright=%.2f dim=%.2f", brightMean, dimMean)
 	}
 }

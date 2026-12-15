@@ -22,9 +22,10 @@
         if (!r.ok || data?.error) throw new Error(data?.error || '请求失败 (' + r.status + ')');
         return data;
     }
-    function field(label, control) {
+    function field(label, control, hint) {
         const l = tag('label', '', 'setting-field');
         l.append(tag('span', label), control);
+        if (hint) l.append(tag('small', hint, 'setting-hint'));
         return l;
     }
     function input(value, type, onInput) {
@@ -34,6 +35,40 @@
         else i.value = value ?? '';
         if (onInput) i.addEventListener('input', () => onInput(type === 'checkbox' ? i.checked : i.value));
         return i;
+    }
+    function passwordField(value, placeholder, autocomplete, onInput) {
+        const wrap = tag('div', '', 'rk-pw-wrap');
+        const i = input(value, 'password', onInput);
+        if (placeholder) i.placeholder = placeholder;
+        if (autocomplete) i.autocomplete = autocomplete;
+        i.maxLength = 128;
+        const eye = tag('button', '显示', 'rk-pw-eye');
+        eye.type = 'button';
+        eye.title = '显示 / 隐藏密码';
+        eye.setAttribute('aria-label', '显示或隐藏密码');
+        eye.addEventListener('click', () => {
+            const show = i.type === 'password';
+            i.type = show ? 'text' : 'password';
+            eye.textContent = show ? '隐藏' : '显示';
+        });
+        wrap.append(i, eye);
+        return {wrap, input: i};
+    }
+    function toggleRow(title, desc, checked, onChange, tagText) {
+        const row = tag('label', '', 'rk-toggle-row');
+        const text = tag('div', '', 'rk-toggle-text');
+        const heading = tag('span', title, 'rk-toggle-title');
+        if (tagText) heading.append(tag('span', tagText, 'rk-port-tag'));
+        text.append(heading);
+        if (desc) text.append(tag('span', desc, 'rk-toggle-desc'));
+        const sw = tag('span', '', 'rk-switch');
+        const cb = document.createElement('input');
+        cb.type = 'checkbox';
+        cb.checked = !!checked;
+        cb.addEventListener('change', () => onChange(cb.checked));
+        sw.append(cb, tag('span', '', 'rk-switch-track'));
+        row.append(text, sw);
+        return row;
     }
     function select(options, current, onChange) {
         const s = document.createElement('select');
@@ -51,40 +86,124 @@
         p.textContent = text;
         p.classList.toggle('settings-error', error);
     }
+    function alertBox() {
+        const d = tag('div', '', 'rk-alert');
+        d.setAttribute('role', 'status');
+        return d;
+    }
+    function setAlert(el, text, tone = '') {
+        el.textContent = text || '';
+        el.className = 'rk-alert' + (tone ? ' ' + tone : '');
+    }
+    function statusTile(title, value, sub, dotClass = '') {
+        const tile = tag('div', '', 'rk-status-tile');
+        const head = tag('div', '', 'rk-status-head');
+        head.append(tag('span', '', 'rk-status-dot' + (dotClass ? ' ' + dotClass : '')), tag('span', title));
+        tile.append(head, tag('div', value, 'rk-status-val'));
+        if (sub) tile.append(tag('div', sub, 'rk-status-sub'));
+        return tile;
+    }
+    function wifiChannelsFor(band) {
+        const list = band === '5' ? [36, 40, 44, 48, 149, 153, 157, 161, 165] : [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13];
+        return list.map(ch => [String(ch), `信道 ${ch} (${band === '5' ? '5 GHz' : '2.4 GHz'})`]);
+    }
+    function validWiFiPwd(s) {
+        if (s === '') return true;
+        if (s.length < 8 || s.length > 63) return false;
+        for (let i = 0; i < s.length; i++) {
+            const c = s.charCodeAt(i);
+            if (c < 32 || c > 126) return false;
+        }
+        return true;
+    }
+
     const configs = ['WAN', 'LAN', 'Wi-Fi', '防火墙'];
     const trialClock = t => t && {...t, expires: performance.now() + 1000 * t.remaining_seconds};
     const secondsLeft = t => Math.max(0, Math.ceil((t.expires - performance.now()) / 1000));
-    let netPage = 'WAN', netState, draft, netTrial, netTimer, fwTrial, fwTimer;
-    let netForm, netBanner, netActual, netError;
+    const jsonEq = (a, b) => JSON.stringify(a) === JSON.stringify(b);
+    let netPage = 'WAN', netState, draft, wifiPwMode = 'keep', netTrial, netTimer, fwTrial, fwTimer;
+    let netForm, netBanner, netStatusGrid, netAlert, netTabs;
+
+    const wanChanged = () => !!(draft && netState?.config && !jsonEq(draft.wan, netState.config.wan));
+    const lanChanged = () => !!(draft && netState?.config && !jsonEq(draft.lan, netState.config.lan));
+    const wifiChanged = () => !!(draft && netState?.config && (wifiPwMode !== 'keep' || !jsonEq(draft.wifi, netState.config.wifi)));
+    const netChangedCount = () => (wanChanged() ? 1 : 0) + (lanChanged() ? 1 : 0) + (wifiChanged() ? 1 : 0);
+    const hasNetEdits = () => netChangedCount() > 0;
+
+    function updateNetTabBadges() {
+        if (!netTabs) return;
+        const dirtyMap = {WAN: wanChanged(), LAN: lanChanged(), 'Wi-Fi': wifiChanged(), '防火墙': false};
+        for (const b of netTabs.querySelectorAll('[data-setting]')) {
+            const name = b.dataset.setting;
+            const dot = b.querySelector('.rk-dirty-dot');
+            if (dirtyMap[name]) {
+                if (!dot) b.append(tag('span', '', 'rk-dirty-dot'));
+            } else if (dot) {
+                dot.remove();
+            }
+        }
+    }
+
     function openNetwork() {
         if (!netForm) {
             const mount = get('network-settings');
-            const tabs = tag('div', '', 'settings-tabs');
+            netStatusGrid = tag('div', '', 'rk-status-grid');
+            netTabs = tag('div', '', 'rk-seg-tabs');
             for (const name of configs) {
-                tabs.append(button(name, () => switchNetwork(name)));
-                tabs.lastChild.dataset.setting = name;
+                const b = button(name, () => switchNetwork(name), '');
+                b.dataset.setting = name;
+                netTabs.append(b);
             }
-            netActual = status();
             netBanner = tag('div', '', 'settings-trial');
             netBanner.hidden = true;
-            netError = status();
+            netAlert = alertBox();
             netForm = tag('div');
-            mount.replaceChildren(tabs, netActual, netBanner, netError, netForm);
+            mount.replaceChildren(netStatusGrid, netTabs, netBanner, netAlert, netForm);
             switchNetwork(netPage);
         }
-        refreshNetwork(true);
+        refreshNetwork(!hasNetEdits());
     }
     function switchNetwork(name) {
         netPage = name;
-        for (const b of get('network-settings').querySelectorAll('[data-setting]')) {
+        for (const b of netTabs.querySelectorAll('[data-setting]')) {
             b.classList.toggle('selected', b.dataset.setting === name);
             b.setAttribute('aria-pressed', b.dataset.setting === name);
         }
         const fw = name === '防火墙';
         get('network-firewall').hidden = !fw;
         netForm.hidden = fw;
+        if (fw && netAlert && !netAlert.classList.contains('error') && !netAlert.classList.contains('warn')) {
+            setAlert(netAlert, '');
+        }
         if (fw) loadFirewallStatus();
         else renderNetworkForm();
+    }
+    function renderNetworkStatusGrid(state) {
+        if (!netStatusGrid) return;
+        if (!state?.config) {
+            netStatusGrid.replaceChildren();
+            return;
+        }
+        const cfg = state.config;
+        const wanIP = state.addresses?.[cfg.wan.port] || '';
+        const wanOn = cfg.wan.mode !== 'off' && !!wanIP;
+        const wanTitle = cfg.wan.mode === 'off' ? '已关闭' : (wanIP || '等待连接');
+        const wanSub = cfg.wan.mode === 'off' ? '未启用外网口' : `${cfg.wan.port || '-'} · ${cfg.wan.mode === 'static' ? '静态 IPv4' : 'DHCP'}`;
+
+        const lanIP = state.lan_actual || cfg.lan.address || '未就绪';
+        const lanFlags = [cfg.lan.dhcp && 'DHCP', cfg.lan.nat && 'NAT'].filter(Boolean).join(' / ') || '仅管理';
+
+        const wifiMode = cfg.wifi.mode;
+        const wifiVal = wifiMode === 'off' ? '已关闭' : (cfg.wifi.ssid || '未命名');
+        const wifiSub = wifiMode === 'ap'
+            ? `恢复热点 · ${cfg.wifi.band} GHz ch${cfg.wifi.channel}${state.secured ? ' · WPA2' : ' · 开放'}`
+            : (wifiMode === 'station' ? '无线客户端模式' : '无线已禁用');
+
+        netStatusGrid.replaceChildren(
+            statusTile('WAN 外网', wanTitle, wanSub, wanOn ? 'on' : (cfg.wan.mode === 'off' ? '' : 'warn')),
+            statusTile('LAN 管理网桥', lanIP, lanFlags, state.lan_actual ? 'on' : 'warn'),
+            statusTile('Wi-Fi 无线', wifiVal, wifiSub, wifiMode !== 'off' ? 'on' : '')
+        );
     }
     async function refreshNetwork(reset) {
         try {
@@ -94,18 +213,18 @@
             netTrial = trialClock(state.trial);
             if (reset || !draft || (wasTrial && !netTrial)) {
                 draft = state.config ? structuredClone(state.config) : null;
+                wifiPwMode = 'keep';
                 renderNetworkForm();
+            } else {
+                updateNetTabBadges();
             }
-            if (state.config) {
-                const wan = state.addresses[state.config.wan.port] || '未连接';
-                const lan = state.lan_actual || '未就绪';
-                message(netActual, 'WAN：' + wan + '　 LAN：' + lan +
-                    (state.config.wifi.mode === 'ap' ? '　 Wi-Fi：' + state.config.wifi.ssid : ''));
-            } else message(netActual, '');
-            message(netError, state.warning || state.message || '', !!state.warning);
+            renderNetworkStatusGrid(state);
+            if (state.warning) setAlert(netAlert, state.warning, 'warn');
+            else if (state.message) setAlert(netAlert, state.message, '');
+            else if (!netAlert.classList.contains('success')) setAlert(netAlert, '');
             showNetworkTrial();
         } catch (e) {
-            message(netError, '未能联系恢复系统：' + e.message, true);
+            setAlert(netAlert, '未能联系恢复系统：' + e.message, 'error');
             showNetworkTrial();
         }
     }
@@ -116,99 +235,209 @@
         for (const list of netForm.querySelectorAll('fieldset')) list.disabled = pending || !netState?.ready;
         if (!pending) return;
         const t = netTrial, sec = secondsLeft(t);
-        const link = tag('a', t.lan_url);
-        link.href = t.lan_url;
         const ready = t.status === 'ready' && sec > 0 && !netState?.warning;
-        const ok = button('确认配置', () => finishNetwork(t.id, 'confirm'), 'btn-boot-save');
-        const undo = button('回退', () => finishNetwork(t.id, 'revert'));
+        const info = tag('div', '', 'rk-trial-info');
+        if (t.status === 'applying') {
+            info.append(tag('strong', '正在应用新网络配置…'), tag('span', '如当前页面断开，请切换到新网络地址重新连接。'));
+        } else {
+            info.append(tag('strong', `试用中（${sec} 秒后自动回退）`), tag('span', '如地址已变更，请访问：'));
+            const link = tag('a', t.lan_url, 'rk-trial-link');
+            link.href = t.lan_url;
+            info.append(link);
+        }
+        const actions = tag('div', '', 'rk-trial-actions');
+        const ok = button('✓ 确认保存', () => finishNetwork(t.id, 'confirm'), 'rk-btn rk-btn-primary');
+        const undo = button('↺ 立即回退', () => finishNetwork(t.id, 'revert'), 'rk-btn');
         ok.disabled = !ready;
         undo.disabled = t.status !== 'ready' || sec === 0;
-        netBanner.replaceChildren(
-            tag('span', t.status === 'applying' ? '正在切换网络，必要时请重新连接。' :
-                '试用：' + sec + ' 秒后自动回退。如地址改变，请访问 '), link, ok, undo);
+        actions.append(ok, undo);
+        netBanner.replaceChildren(info, actions);
         netTimer = setTimeout(() => refreshNetwork(false), 1000);
     }
     async function finishNetwork(id, action) {
         try {
             await api('network/config', {id, action});
+            setAlert(netAlert, action === 'confirm' ? '✓ 网络配置已确认并保存' : '已回退至原网络配置', action === 'confirm' ? 'success' : '');
             await refreshNetwork(true);
-        } catch (e) { message(netError, e.message, true); }
+        } catch (e) { setAlert(netAlert, e.message, 'error'); }
     }
     async function submitNetwork(action) {
+        if (action === 'defaults') {
+            if (!confirm('确认载入板包默认网络配置并进入试用？当前未保存的修改将被替换。')) return;
+        }
+        if (action === 'apply' && draft?.wifi?.mode !== 'off' && wifiPwMode === 'set') {
+            if (!draft.wifi.password || !validWiFiPwd(draft.wifi.password)) {
+                setAlert(netAlert, 'Wi-Fi 密码须为 8–63 位可见 ASCII 字符，或选择开放网络。', 'error');
+                return;
+            }
+        }
         try {
-            const t = await api('network/config', action === 'apply' ? {action, config:draft} : {action});
+            const t = await api('network/config', action === 'apply' ? {action, config: draft} : {action});
             netTrial = trialClock(t);
-            message(netError, '');
+            setAlert(netAlert, '');
             showNetworkTrial();
-        } catch (e) { message(netError, e.message, true); }
+        } catch (e) { setAlert(netAlert, e.message, 'error'); }
     }
     function renderNetworkForm() {
+        updateNetTabBadges();
         if (!netState?.supported || !draft) {
             netForm.replaceChildren(tag('p', netState?.message || '正在读取板载网口…', 'settings-message'));
             return;
         }
         const c = draft;
-        const panel = tag('fieldset', '', 'settings-fields');
+        const card = tag('fieldset', '', 'rk-section-card');
+        const head = tag('div', '', 'rk-section-head');
+        const grid = tag('div', '', 'settings-fields');
         const refresh = () => renderNetworkForm();
+        const sectionTitles = {
+            WAN: ['🌍 WAN 外网接入', wanChanged()],
+            LAN: ['🔌 LAN 管理网桥与 DHCP', lanChanged()],
+            'Wi-Fi': ['📶 Wi-Fi 无线网络', wifiChanged()]
+        };
+        const [secTitle, secDirty] = sectionTitles[netPage] || [netPage, false];
+        head.append(tag('span', secTitle, 'rk-section-title'));
+        if (secDirty) head.append(tag('span', '有未应用更改', 'rk-section-badge dirty'));
+        else head.append(tag('span', netState.persistent ? '持久化保存' : '仅本次启动有效', 'rk-section-badge'));
+        card.append(head, grid);
+
+        const syncControls = () => {
+            updateNetTabBadges();
+            const dirtyCount = netChangedCount();
+            const badge = head.querySelector('.rk-section-badge');
+            const curDirty = (netPage === 'WAN' && wanChanged()) || (netPage === 'LAN' && lanChanged()) || (netPage === 'Wi-Fi' && wifiChanged());
+            if (badge) {
+                badge.textContent = curDirty ? '有未应用更改' : (netState.persistent ? '持久化保存' : '仅本次启动有效');
+                badge.classList.toggle('dirty', curDirty);
+            }
+            if (applyBtn) {
+                applyBtn.textContent = dirtyCount > 0 ? `应用并试用（${dirtyCount} 项更改）` : '应用并试用';
+                applyBtn.disabled = card.disabled || dirtyCount === 0;
+            }
+            if (discardBtn) discardBtn.disabled = card.disabled || dirtyCount === 0;
+        };
+
         if (netPage === 'WAN') {
             const ports = netState.ports.filter(p => !p.wireless || netState.station);
-            panel.append(field('WAN 网口', select(ports.map(p => [p.id, p.label + (netState.names[p.id] ?
-                ' (' + netState.names[p.id] + ')' : ' (未检测到)')]), c.wan.port, v => { c.wan.port = v; })),
-                field('连接方式', select([['dhcp','自动获取 DHCP'],['static','静态 IPv4'],['off','关闭']], c.wan.mode,
-                    v => { c.wan.mode = v; refresh(); })));
+            grid.append(
+                field('物理网口', select(ports.map(p => [p.id, p.label + (netState.names[p.id] ?
+                    ' (' + netState.names[p.id] + ')' : ' (未检测到)')]), c.wan.port, v => { c.wan.port = v; syncControls(); }), '用于连接上级路由器获取外网访问。'),
+                field('连接方式', select([['dhcp', '自动获取 DHCP'], ['static', '静态 IPv4'], ['off', '关闭 WAN']], c.wan.mode,
+                    v => { c.wan.mode = v; refresh(); }), '关闭后不再主动从外网口获取地址。')
+            );
             if (c.wan.mode === 'static') {
-                panel.append(field('IPv4 / 前缀', input(c.wan.address, 'text', v => c.wan.address = v.trim())),
-                    field('网关', input(c.wan.gateway, 'text', v => c.wan.gateway = v.trim())));
+                const addrIn = input(c.wan.address, 'text', v => { c.wan.address = v.trim(); syncControls(); });
+                addrIn.placeholder = '例如 192.168.1.50/24';
+                const gwIn = input(c.wan.gateway, 'text', v => { c.wan.gateway = v.trim(); syncControls(); });
+                gwIn.placeholder = '例如 192.168.1.1';
+                grid.append(field('IPv4 / 前缀', addrIn), field('默认网关', gwIn));
             }
-            panel.append(field('DNS（空格分隔）', input((c.wan.dns || []).join(' '), 'text',
-                v => c.wan.dns = v.trim().split(/[ ,]+/).filter(Boolean))));
+            const dnsIn = input((c.wan.dns || []).join(' '), 'text', v => {
+                c.wan.dns = v.trim().split(/[ ,]+/).filter(Boolean);
+                syncControls();
+            });
+            dnsIn.placeholder = '例如 223.5.5.5 119.29.29.29（留空使用自动 DNS）';
+            const dnsField = field('自定义 DNS（空格分隔）', dnsIn);
+            dnsField.classList.add('management-wide');
+            grid.append(dnsField);
         }
+
         if (netPage === 'LAN') {
-            panel.append(field('管理 IPv4 / 前缀', input(c.lan.address, 'text', v => c.lan.address = v.trim())));
-            for (const p of netState.ports.filter(p => !p.wireless)) {
-                panel.append(field('LAN 网口：' + p.label, input((c.lan.ports || []).includes(p.id), 'checkbox', checked => {
+            const lanIn = input(c.lan.address, 'text', v => { c.lan.address = v.trim(); syncControls(); });
+            lanIn.placeholder = '例如 192.168.88.1/24';
+            const lanField = field('管理网桥 IPv4 / 前缀 (br0)', lanIn, '连接恢复热点或 LAN 口后访问恢复页面的网段地址。');
+            lanField.classList.add('management-wide');
+            grid.append(lanField);
+
+            const toggles = tag('div', '', 'rk-toggle-list');
+            for (const p of netState.ports.filter(x => !x.wireless)) {
+                const isWan = c.wan.mode !== 'off' && c.wan.port === p.id;
+                const desc = netState.names[p.id] ? `接口 ${netState.names[p.id]}，开启后并入本地 LAN 网桥` : '开启后将该有线网口并入本地 LAN 网桥';
+                toggles.append(toggleRow('LAN 网桥端口 · ' + p.label, desc, (c.lan.ports || []).includes(p.id), checked => {
                     c.lan.ports = (c.lan.ports || []).filter(id => id !== p.id);
                     if (checked) c.lan.ports.push(p.id);
-                })));
+                    syncControls();
+                }, isWan ? '当前用作 WAN' : ''));
             }
-            panel.append(field('DHCP 服务', input(c.lan.dhcp, 'checkbox', v => { c.lan.dhcp = v; refresh(); })));
-            if (c.lan.dhcp) panel.append(field('地址池起点', input(c.lan.start, 'text', v => c.lan.start = v.trim())),
-                field('地址池终点', input(c.lan.end, 'text', v => c.lan.end = v.trim())));
-            panel.append(field('通过 WAN 共享网络 (NAT)', input(c.lan.nat, 'checkbox', v => c.lan.nat = v)));
+            toggles.append(
+                toggleRow('DHCP 服务器', '自动为连接到 LAN 网桥及恢复热点的设备分配 IPv4 地址', c.lan.dhcp, v => { c.lan.dhcp = v; refresh(); }),
+                toggleRow('通过 WAN 共享网络 (NAT)', '允许 LAN 与恢复热点下的终端经 WAN 口访问外网', c.lan.nat, v => { c.lan.nat = v; syncControls(); })
+            );
+            grid.append(toggles);
+            if (c.lan.dhcp) {
+                const sIn = input(c.lan.start, 'text', v => { c.lan.start = v.trim(); syncControls(); });
+                const eIn = input(c.lan.end, 'text', v => { c.lan.end = v.trim(); syncControls(); });
+                grid.append(field('DHCP 地址池起点', sIn), field('DHCP 地址池终点', eIn));
+            }
         }
+
         if (netPage === 'Wi-Fi') {
-            const modes = [['off','关闭'], ['ap','恢复热点']];
-            if (netState.station) modes.push(['station','无线客户端']);
-            panel.append(field('工作模式', select(modes, c.wifi.mode, v => { c.wifi.mode = v; refresh(); })));
+            const modes = [['off', '关闭无线'], ['ap', '恢复热点 (AP)']];
+            if (netState.station) modes.push(['station', '无线客户端 (Station)']);
+            grid.append(field('工作模式', select(modes, c.wifi.mode, v => { c.wifi.mode = v; refresh(); }),
+                c.wifi.mode === 'station' ? '客户端模式需同时在 WAN 页将物理网口设为 Wi-Fi。' : '热点模式默认桥接到 LAN 管理网桥。'));
             if (c.wifi.mode !== 'off') {
-                panel.append(field('网络名称 (SSID)', input(c.wifi.ssid, 'text', v => c.wifi.ssid = v)));
+                const ssidIn = input(c.wifi.ssid, 'text', v => { c.wifi.ssid = v; syncControls(); });
+                ssidIn.placeholder = '输入无线网络名称';
+                grid.append(field('无线名称 (SSID)', ssidIn));
                 if (c.wifi.mode === 'ap') {
-                    panel.append(field('频段', select(netState.ap_bands.map(b => [b, b + ' GHz']), c.wifi.band, v => {
-                        c.wifi.band = v; c.wifi.channel = v === '5' ? 36 : 6; refresh();
-                    })), field('信道', input(c.wifi.channel, 'number', v => c.wifi.channel = Number(v))));
-                } else panel.append(tag('p', '无线客户端模式需在 WAN 页将网口选为 Wi-Fi。', 'settings-message'));
-                const replace = c.wifi.password !== undefined;
-                panel.append(field(netState.secured ? '更换现有密码' : '设置密码', input(replace, 'checkbox', v => {
-                    if (v) c.wifi.password = ''; else delete c.wifi.password;
+                    const bands = (netState.ap_bands && netState.ap_bands.length ? netState.ap_bands : ['2.4']).map(b => [b, b + ' GHz']);
+                    const chOpts = wifiChannelsFor(c.wifi.band);
+                    if (!chOpts.some(([k]) => k === String(c.wifi.channel))) {
+                        chOpts.unshift([String(c.wifi.channel), `信道 ${c.wifi.channel}`]);
+                    }
+                    grid.append(
+                        field('无线频段', select(bands, c.wifi.band, v => {
+                            c.wifi.band = v;
+                            c.wifi.channel = v === '5' ? 36 : 6;
+                            refresh();
+                        })),
+                        field('无线信道', select(chOpts, String(c.wifi.channel), v => {
+                            c.wifi.channel = Number(v);
+                            syncControls();
+                        }))
+                    );
+                }
+                const secOptions = netState.secured
+                    ? [['keep', '保留现有密码不变'], ['set', '更换为新 WPA2 密码'], ['open', '改为开放网络（无密码）']]
+                    : [['keep', '保持开放网络（无密码）'], ['set', '设置 WPA2 加密密码']];
+                if (!secOptions.some(([k]) => k === wifiPwMode)) wifiPwMode = 'keep';
+                grid.append(field('安全加密', select(secOptions, wifiPwMode, v => {
+                    wifiPwMode = v;
+                    if (v === 'keep') delete c.wifi.password;
+                    else if (v === 'open') c.wifi.password = '';
+                    else c.wifi.password = c.wifi.password || '';
                     refresh();
                 })));
-                if (replace) {
-                    const pw = input(c.wifi.password, 'password', v => c.wifi.password = v);
-                    pw.autocomplete = 'new-password';
-                    pw.placeholder = '留空即开放网络';
-                    panel.append(field('新密码', pw));
+                if (wifiPwMode === 'set') {
+                    const pw = passwordField(c.wifi.password || '', '输入 8–63 位可见 ASCII 字符', 'new-password', v => {
+                        c.wifi.password = v;
+                        syncControls();
+                    });
+                    grid.append(field('新 WPA2 密码', pw.wrap, '须为 8–63 位英文/数字/符号；确认试用后生效。'));
                 }
             }
         }
-        const buttons = tag('div', '', 'settings-actions');
-        buttons.append(button('试用配置', () => submitNetwork('apply'), 'btn-boot-save'),
-            button('试用板包默认配置', () => submitNetwork('defaults')), button('重新读取', () => refreshNetwork(true)));
-        panel.disabled = !!netTrial || !netState.ready;
-        netForm.replaceChildren(panel, buttons);
-        for (const b of buttons.children) {
-            if (b.textContent !== '重新读取') b.disabled = panel.disabled;
-        }
-        if (!netState.persistent) netForm.append(tag('p', '配置仅在本次启动中生效。', 'settings-message'));
+
+        const bar = tag('div', '', 'rk-action-bar');
+        const leftBtns = tag('div', '', 'rk-action-group');
+        const rightBtns = tag('div', '', 'rk-action-group');
+        const defaultsBtn = button('恢复板包默认', () => submitNetwork('defaults'), 'rk-btn');
+        const reloadBtn = button('🔄 刷新状态', () => refreshNetwork(false), 'rk-btn');
+        const discardBtn = button('放弃更改', () => {
+            draft = structuredClone(netState.config);
+            wifiPwMode = 'keep';
+            setAlert(netAlert, '已撤销未应用的网络草稿');
+            renderNetworkForm();
+        }, 'rk-btn');
+        const applyBtn = button('应用并试用', () => submitNetwork('apply'), 'rk-btn rk-btn-primary');
+        leftBtns.append(defaultsBtn, reloadBtn);
+        rightBtns.append(discardBtn, applyBtn);
+        bar.append(leftBtns, rightBtns);
+
+        card.disabled = !!netTrial || !netState.ready;
+        defaultsBtn.disabled = card.disabled;
+        netForm.replaceChildren(card, bar);
+        syncControls();
     }
 
     function drawFirewallTrial(data) {
@@ -225,13 +454,20 @@
         const remain = secondsLeft(t);
         const send = async operation => {
             try {
-                await api('firewall/trial', {trial:t.id, operation});
+                await api('firewall/trial', {trial: t.id, operation});
                 await loadFirewallStatus();
             } catch (e) { alert(e.message); }
         };
-        box.append(tag('span', t.status === 'applying' ? '正在应用规则…' : '试用中，' + remain + ' 秒后自动回退。'));
+        const info = tag('div', '', 'rk-trial-info');
+        info.append(tag('strong', t.status === 'applying' ? '正在应用防火墙规则…' : `防火墙规则试用中（${remain} 秒后自动回退）`));
+        box.append(info);
         if (t.status === 'ready' && remain > 0) {
-            box.append(button('确认规则', () => send('confirm'), 'btn-boot-save'), button('回退', () => send('revert')));
+            const acts = tag('div', '', 'rk-trial-actions');
+            acts.append(
+                button('✓ 确认规则', () => send('confirm'), 'rk-btn rk-btn-primary'),
+                button('↺ 立即回退', () => send('revert'), 'rk-btn')
+            );
+            box.append(acts);
         }
         fwTimer = setTimeout(() => {
             if (netPage === '防火墙') loadFirewallStatus();
@@ -246,61 +482,114 @@
         try {
             renderManagement(await api('management'));
         } catch (e) {
-            mount.replaceChildren(button('重试', openManagement), tag('p', e.message, 'settings-error'));
+            const err = alertBox();
+            setAlert(err, '读取管理设置失败：' + e.message, 'error');
+            mount.replaceChildren(err, button('🔄 重试', openManagement, 'rk-btn'));
         } finally { managementLoading = false; }
     }
 
-    function renderManagement(state) {
+    function renderManagement(state, notice = '', noticeTone = '') {
         const mount = get('management-settings');
         const form = tag('form', '', 'management-form');
-        const groups = [], msg = status();
-        const section = title => {
-            const controls = tag('fieldset', '', 'settings-fields management-group');
-            controls.append(tag('legend', title));
-            form.append(controls);
-            groups.push(controls);
-            return controls;
+        const groups = [];
+        const msg = alertBox();
+
+        // Live summary tiles
+        const sshSummary = !state.ssh ? '未安装' : (state.ssh.enabled ? `运行中 · 端口 ${state.ssh.port}` : '已关闭');
+        const sshSub = !state.ssh ? '板包未集成 OpenSSH' : (state.ssh.password ? '允许密码与公钥登录' : '仅允许公钥登录');
+        const statusGrid = tag('div', '', 'rk-status-grid');
+        statusGrid.append(
+            statusTile('恢复系统账号', state.username || '不可用', '网页端与 SSH 共用凭证', state.username ? 'on' : 'warn'),
+            statusTile('SSH 远程访问', sshSummary, sshSub, state.ssh?.enabled ? 'on' : ''),
+            statusTile('配置持久性', state.persistent ? '持久化保存' : '仅本次启动有效', state.persistent ? '写入设备配置区，重启保留' : '重启后恢复初始配置', state.persistent ? 'on' : 'warn')
+        );
+
+        const makeCard = (title, badgeText) => {
+            const card = tag('fieldset', '', 'rk-section-card');
+            const head = tag('div', '', 'rk-section-head');
+            const titleEl = tag('span', title, 'rk-section-title');
+            const badge = tag('span', badgeText || '', 'rk-section-badge');
+            if (!badgeText) badge.hidden = true;
+            head.append(titleEl, badge);
+            const grid = tag('div', '', 'settings-fields');
+            card.append(head, grid);
+            form.append(card);
+            groups.push(card);
+            return {card, grid, badge};
         };
-        const secret = kind => {
-            const p = input('', 'password');
-            p.autocomplete = kind;
-            p.maxLength = 128;
-            return p;
-        };
+
         const username = input(state.username, 'text');
-        const password = secret('new-password'), confirm = secret('new-password');
         username.autocomplete = 'off';
         username.maxLength = 32;
         username.spellcheck = false;
-        password.placeholder = '留空保留现有密码';
+        const pw1 = passwordField('', '留空保留现有密码', 'new-password');
+        const pw2 = passwordField('', '再次输入新密码以确认', 'new-password');
+        const password = pw1.input, confirmPw = pw2.input;
+
+        let accBadge;
         if (state.username) {
-            const account = section('恢复系统账号');
-            account.append(field('账号', username));
-            account.append(field('新密码', password), field('确认新密码', confirm));
+            const acc = makeCard('👤 恢复系统账号', '');
+            accBadge = acc.badge;
+            const userField = field('登录用户名', username, '1–32 位字母、数字、下划线或短横线；修改后需重新登录。');
+            userField.classList.add('management-wide');
+            acc.grid.append(userField, field('新密码', pw1.wrap), field('确认新密码', pw2.wrap));
         }
+
         const c = state.ssh ? {...state.ssh} : null;
-        const ssh = section('SSH');
+        const sshSec = makeCard('🔐 SSH 远程访问', c ? `已配置 ${c.keys ? c.keys.split('\n').filter(Boolean).length : 0} 条公钥` : '未安装');
+        let keysArea, clearKeysBtn;
         if (c) {
-            const keys = document.createElement('textarea');
-            keys.rows = 3;
-            keys.value = c.keys;
-            keys.maxLength = 4096;
-            keys.spellcheck = false;
-            keys.addEventListener('input', () => c.keys = keys.value.replace(/\r\n/g, '\n'));
-            const port = input(c.port, 'number', v => c.port = Number(v));
+            const toggles = tag('div', '', 'rk-toggle-list');
+            toggles.append(
+                toggleRow('启用 SSH 监听服务', '允许通过局域网或热点 SSH 登录到恢复系统命令行', c.enabled, v => { c.enabled = v; controls(); }),
+                toggleRow('允许密码登录', '关闭后仅允许下方配置的 OpenSSH 公钥登录，更安全', c.password, v => { c.password = v; controls(); })
+            );
+            sshSec.grid.append(toggles);
+
+            const port = input(c.port, 'number', v => { c.port = Number(v); controls(); });
             port.min = 1;
             port.max = 65535;
-            const publicKeys = field('OpenSSH 公钥（每行一条）', keys);
-            publicKeys.classList.add('management-wide');
-            ssh.append(field('启用 SSH', input(c.enabled, 'checkbox', v => c.enabled = v)),
-                field('监听端口', port), field('允许密码登录', input(c.password, 'checkbox', v => c.password = v)), publicKeys);
-        } else ssh.append(tag('p', '未安装', 'settings-message'));
-        message(msg, state.message || (state.persistent ? '' : '设置仅在本次启动中生效。'));
+            port.placeholder = '默认 22';
+            const portField = field('SSH 监听端口 (1–65535)', port, '更改后新连接请使用新端口，已建立的连接不会立即中断。');
+            portField.classList.add('management-wide');
+
+            keysArea = document.createElement('textarea');
+            keysArea.rows = 4;
+            keysArea.value = c.keys;
+            keysArea.maxLength = 4096;
+            keysArea.spellcheck = false;
+            keysArea.placeholder = 'ssh-ed25519 AAAA... user@host（每行一条公钥）';
+            keysArea.addEventListener('input', () => {
+                c.keys = keysArea.value.replace(/\r\n/g, '\n');
+                controls();
+            });
+            const keysField = field('OpenSSH 授权公钥（每行一条）', keysArea);
+            keysField.classList.add('management-wide');
+            clearKeysBtn = button('清空公钥', () => {
+                if (!keysArea.value.trim()) return;
+                if (!confirm('确认清空全部已填写的 SSH 公钥？（需点击「保存并应用」后生效）')) return;
+                keysArea.value = '';
+                c.keys = '';
+                controls();
+            }, 'rk-btn rk-btn-danger rk-btn-sm');
+            const keyFoot = tag('div', '', 'rk-action-group');
+            keyFoot.style.justifyContent = 'space-between';
+            keyFoot.append(tag('small', '支持 ssh-ed25519 / ssh-rsa / ecdsa-sha2-* 公钥格式。', 'setting-hint'), clearKeysBtn);
+            keysField.append(keyFoot);
+
+            sshSec.grid.append(portField, keysField);
+        } else {
+            sshSec.grid.append(tag('p', '当前板包未安装 OpenSSH 服务端。', 'settings-message'));
+        }
+
+        if (notice) setAlert(msg, notice, noticeTone);
+        else if (state.message) setAlert(msg, state.message, '');
+        else setAlert(msg, '');
 
         if (!state.username) {
             managementDraft = null;
             for (const group of groups) group.disabled = true;
-            mount.replaceChildren(form, msg);
+            mount.replaceChildren(statusGrid, msg, form);
             return;
         }
 
@@ -308,26 +597,54 @@
         const sshChanged = () => c && (c.enabled !== state.ssh.enabled || c.port !== state.ssh.port ||
             c.password !== state.ssh.password || c.keys !== state.ssh.keys);
         let saving = false;
-        const hasEdits = () => saving || !!(accountChanged() || sshChanged() || confirm.value);
+        const hasEdits = () => saving || !!(accountChanged() || sshChanged() || confirmPw.value);
         managementDraft = {hasEdits};
-        const actions = tag('div', '', 'settings-actions');
-        const save = tag('button', '保存并应用', 'btn-boot-save');
+
+        const bar = tag('div', '', 'rk-action-bar');
+        const leftBtns = tag('div', '', 'rk-action-group');
+        const rightBtns = tag('div', '', 'rk-action-group');
+        const reloadBtn = button('🔄 刷新状态', () => { managementDraft = null; openManagement(); }, 'rk-btn');
+        const discard = button('放弃更改', () => renderManagement(state, '已撤销未保存的更改'), 'rk-btn');
+        const save = tag('button', '保存并应用', 'rk-btn rk-btn-primary');
         save.type = 'submit';
-        const discard = button('放弃更改', () => renderManagement(state));
+        leftBtns.append(reloadBtn);
+        rightBtns.append(discard, save);
+        bar.append(leftBtns, rightBtns);
+
         const controls = () => {
-            save.disabled = saving || (!accountChanged() && !sshChanged());
+            const accDirty = accountChanged();
+            const sshDirty = !!sshChanged();
+            if (accBadge) {
+                accBadge.hidden = !accDirty;
+                accBadge.textContent = '有未保存更改';
+                accBadge.classList.toggle('dirty', accDirty);
+            }
+            if (c) {
+                const keyCount = c.keys ? c.keys.split('\n').filter(l => l.trim()).length : 0;
+                sshSec.badge.hidden = false;
+                sshSec.badge.textContent = sshDirty ? `有未保存更改 · ${keyCount} 条公钥` : `已配置 ${keyCount} 条公钥`;
+                sshSec.badge.classList.toggle('dirty', sshDirty);
+                if (clearKeysBtn) clearKeysBtn.disabled = saving || keyCount === 0;
+            }
+            save.disabled = saving || (!accDirty && !sshDirty);
+            save.textContent = saving ? '正在保存…' : '保存并应用';
             discard.disabled = saving || !hasEdits();
+            reloadBtn.disabled = saving;
             for (const group of groups) group.disabled = saving;
         };
-        actions.append(save, discard);
-        form.append(actions, msg);
+
+        form.append(bar);
         form.addEventListener('input', controls);
         form.addEventListener('submit', async event => {
             event.preventDefault();
             if (save.disabled) return;
-            if (password.value !== confirm.value) {
-                message(msg, '两次输入的密码不一致', true);
-                confirm.focus();
+            if (password.value !== confirmPw.value) {
+                setAlert(msg, '两次输入的新密码不一致，请核对后重试。', 'error');
+                confirmPw.focus();
+                return;
+            }
+            if (sshChanged() && (!Number.isInteger(c.port) || c.port < 1 || c.port > 65535)) {
+                setAlert(msg, 'SSH 监听端口必须是 1–65535 之间的整数。', 'error');
                 return;
             }
             const edit = {};
@@ -336,18 +653,17 @@
             saving = true;
             controls();
             try {
-                const state = await api('management', edit);
-                if (state.login_required) reopenLogin(true);
-                else renderManagement(state);
-            }
-            catch (e) {
-                message(msg, e.message, true);
+                const next = await api('management', edit);
+                if (next.login_required) reopenLogin(true);
+                else renderManagement(next, '✓ 管理设置已保存并生效', 'success');
+            } catch (e) {
+                setAlert(msg, e.message, 'error');
             } finally {
                 saving = false;
                 controls();
             }
         });
-        mount.replaceChildren(form);
+        mount.replaceChildren(statusGrid, msg, form);
         controls();
     }
 
