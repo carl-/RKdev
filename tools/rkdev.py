@@ -328,10 +328,13 @@ def make_payload(args, cfg, data, stage, rootfs, linux, dtb):
         shutil.copyfile(linux, content / kernel)
     shutil.copyfile(dtb, content / "rkdev.dtb")
     write_json(content / "layout.json", data)
+    recovery_args = cfg.get("recovery_args", "").strip()
+    if "usbcore.autosuspend=" not in recovery_args:
+        recovery_args = f"{recovery_args} usbcore.autosuspend=-1".strip()
     (content / "extlinux/extlinux.conf").write_text(
         f"default rkdev\ntimeout 0\nlabel rkdev\n  menu label RKdev Recovery\n"
         f"  kernel /{kernel}\n  fdt /rkdev.dtb\n  initrd /initramfs.cpio.gz\n"
-        f"  append rdinit=/init rw {cfg.get('recovery_args', '')}\n"
+        f"  append rdinit=/init rw {recovery_args}\n"
     )
     output = stage / "recovery.ext4"
     with output.open("wb") as f:

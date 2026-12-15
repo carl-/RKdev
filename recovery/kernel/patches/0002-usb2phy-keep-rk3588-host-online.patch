@@ -1,0 +1,21 @@
+diff --git a/drivers/phy/rockchip/phy-rockchip-inno-usb2.c b/drivers/phy/rockchip/phy-rockchip-inno-usb2.c
+--- a/drivers/phy/rockchip/phy-rockchip-inno-usb2.c
++++ b/drivers/phy/rockchip/phy-rockchip-inno-usb2.c
+@@ -510,6 +510,17 @@ static int rockchip_usb2phy_init(struct phy *phy)
+ 
+ 	mutex_lock(&rport->mutex);
+ 
++	/*
++	 * RK3588 host PHYs rely on edge-triggered disconnect IRQs without a
++	 * level utmi_hstdet status bit. High-speed hubs or low/full-speed
++	 * keyboards can leave host_disconnect set, causing sm_work (60 s) to
++	 * power off the PHY behind EHCI/OHCI and stall in unhandled state 3/5.
++	 * Let the host controllers own the PHY power state directly.
++	 */
++	if (rport->port_id == USB2PHY_PORT_HOST &&
++	    of_device_is_compatible(rphy->dev->of_node, "rockchip,rk3588-usb2phy"))
++		goto out;
++
+ 	if (rport->port_id == USB2PHY_PORT_OTG) {
+ 		if (rport->mode != USB_DR_MODE_HOST &&
+ 		    rport->mode != USB_DR_MODE_UNKNOWN) {
