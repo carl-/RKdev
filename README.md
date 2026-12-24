@@ -1,5 +1,7 @@
 # RKdev
 
+> 本仓库是 [dqsq2e2/RKdev](https://github.com/dqsq2e2/RKdev) 的 fork，目前为 **BDY G98**（RK3588）适配和维护：主要改动集中在 G98 的 SPI NOR / eMMC 启动、恢复系统与构建流程。通用说明与上游内容见下文。
+
 RKdev 是面向 Rockchip 设备的启动与恢复系统，支持 SPI NOR 和 eMMC。`boot/` 提供主线 U-Boot 的启动策略，`recovery/` 提供基于 Linux 和 Alpine 的 Web 恢复助手。设备树、分区布局和外设配置由独立的板包提供。
 
 Linux 使用 `ophub/linux-6.18.y`，U-Boot 使用 `u-boot/u-boot`。源码版本见 [sources.lock](sources.lock)。官方板包和固件下载见 [RKdev-boards](https://github.com/dqsq2e2/RKdev-boards)。
