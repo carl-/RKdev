@@ -489,6 +489,8 @@ func main() {
 			if err := os.WriteFile("/run/rkdev-fw_env.config", []byte(currentLayout.envConfig()), 0600); err != nil {
 				log.Print(err)
 			}
+		} else {
+			log.Printf("RKdev medium check: %v", err)
 		}
 	}
 	netConfigController = startNetworkController()
