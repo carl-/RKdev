@@ -2,6 +2,14 @@
 
 > 本仓库是 [dqsq2e2/RKdev](https://github.com/dqsq2e2/RKdev) 的 fork，目前为 **BDY G98**（RK3588）适配和维护：主要改动集中在 G98 的 SPI NOR / eMMC 启动、恢复系统与构建流程。通用说明与上游内容见下文。
 
+## 本 fork 的改进
+
+- **SPI NOR 介质校验诊断**：`recovery/app/layout.go` 逐项检查 MTD 类型、名称、容量、扇区数、擦除大小和 `numeraseregions`，不匹配时报告具体字段及期望值；`recovery/app/main.go` 在介质检查失败时记录日志。
+- **流式刷写后的启动分区适配**：`recovery/app/stream_upload.go` 在写入完成后执行 `mdev -s` 刷新块设备节点并适配系统启动分区；`recovery/app/system_boot.go` 为 `mmcblk`、`nvme`、`loop`、`md` 等设备生成正确的 `pN` 分区名。
+- **非 root 构建支持**：`tools/rkdev.py` 解包 rootfs 时使用 `tar --no-same-owner`，无权限创建 `/dev` 设备节点时退回普通文件，并容忍非特权 user namespace 下 `apk add` 因 chown 受限返回的退出码 2。
+- **U-Boot extlinux 扫描**：`tools/uboot.py` 在扫描 `extlinux.conf` 和 `boot.scr` 时设置 `distro_bootpart` 与 `prefix`。
+- **兼容旧版 Rockchip U-Boot 脚本**：新增 `boot/patches/0006-legacy-script-terminator.patch`，解析多镜像脚本时同时接受零终止符和旧版 `mkimage` 使用的 `0xffffffff` 终止符。
+
 RKdev 是面向 Rockchip 设备的启动与恢复系统，支持 SPI NOR 和 eMMC。`boot/` 提供主线 U-Boot 的启动策略，`recovery/` 提供基于 Linux 和 Alpine 的 Web 恢复助手。设备树、分区布局和外设配置由独立的板包提供。
 
 Linux 使用 `ophub/linux-6.18.y`，U-Boot 使用 `u-boot/u-boot`。源码版本见 [sources.lock](sources.lock)。官方板包和固件下载见 [RKdev-boards](https://github.com/dqsq2e2/RKdev-boards)。
