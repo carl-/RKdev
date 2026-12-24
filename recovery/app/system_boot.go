@@ -147,7 +147,7 @@ func adaptSystemBootPartitionsOn(task *FlashTask, source []gptPartition, target 
 		mapping[part.Number] = bootPartitionRef{next.Number, next.UUID}
 	}
 	for _, part := range task.SystemPartitions {
-		device := fmt.Sprintf("%sp%d", task.TargetDev, part.Number)
+		device := partitionDevice(task.TargetDev, part.Number)
 		if target != nil && target.pinned {
 			if err := adaptPinnedPartition(device, target, mapping); err != nil {
 				return err
@@ -157,6 +157,22 @@ func adaptSystemBootPartitionsOn(task *FlashTask, source []gptPartition, target 
 		}
 	}
 	return nil
+}
+
+func partitionDevice(disk string, number int) string {
+	base := filepath.Base(disk)
+	for _, prefix := range []string{"mmcblk", "nvme", "loop", "md", "nbd", "ram", "zram"} {
+		if strings.HasPrefix(base, prefix) {
+			return fmt.Sprintf("%sp%d", disk, number)
+		}
+	}
+	return fmt.Sprintf("%s%d", disk, number)
+}
+
+func refreshBlockDevices() {
+	if out, err := exec.Command("mdev", "-s").CombinedOutput(); err != nil {
+		advLog("warn", "刷新块设备节点失败: %v: %s", err, out)
+	}
 }
 
 func adaptPinnedPartition(device string, target *streamTarget, mapping map[int]bootPartitionRef) error {
