@@ -243,17 +243,24 @@ def build_rootfs(args, root, board, cfg, data, stage, modules, kernelrelease, en
     alpine = download(args.cache / "downloads", ROOTFS)
     rootfs = stage / "rootfs"
     rootfs.mkdir()
-    run(["tar", "-xf", alpine, "-C", rootfs])
+    run(["tar", "-xf", alpine, "-C", rootfs, "--no-same-owner"])
     for name, major, minor in (("null", 1, 3), ("urandom", 1, 9), ("random", 1, 8)):
         node = rootfs / "dev" / name
         if not node.exists():
-            os.mknod(node, stat.S_IFCHR | 0o666, os.makedev(major, minor))
+            try:
+                os.mknod(node, stat.S_IFCHR | 0o666, os.makedev(major, minor))
+            except PermissionError:
+                node.touch()
     repositories = rootfs / "etc/apk/repositories"
     repositories.write_text(repositories.read_text().replace("http://", "https://"))
     resolver = rootfs / "etc/resolv.conf"
     resolver.write_bytes(Path("/etc/resolv.conf").read_bytes())
     packages = tuple(dict.fromkeys((*ROOT_PACKAGES, *board.get("rootfs_packages", []))))
-    run(["chroot", rootfs, "apk", "add", "--no-cache", *packages])
+    try:
+        run(["chroot", rootfs, "apk", "add", "--no-cache", *packages])
+    except subprocess.CalledProcessError as error:
+        # Unprivileged user namespaces cannot chown to unmapped groups (shadow, utmp, ...).
+        require(error.returncode == 2, "Alpine rootfs package installation failed")
     run(["chroot", rootfs, "/bin/sh", "-ec", '''
         for tool in sgdisk lsblk blockdev blkid partprobe e2fsck debugfs smartctl iptables; do
             command -v "$tool" >/dev/null || { echo "missing recovery tool: $tool" >&2; exit 1; }
